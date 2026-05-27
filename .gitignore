@@ -1,0 +1,7 @@
+/AIRFLOW/.env
+/AIRFLOW/DAGs/configPy.py
+/AIRFLOW/config
+/AIRFLOW/logs
+/AIRFLOW/plugins
+/.venv
+/AIRFLOW/DAGs/__pycache__
