@@ -36,49 +36,31 @@ BEGIN
     );
 END;
 
--- MERGE para carregar dados válidos da staging para a tabela final
 MERGE dbo.transactions AS target
 USING (
     SELECT 
         transaction_id, customer_id, transaction_datetime, amount, merchant,
         transaction_type, channel, device_id, ip_address, city, state,
-        status, has_chargeback, is_international, source_line, error_count, ingestion_ts
+        status, has_chargeback, is_international, source_line, error_count, errors, error_type, ingestion_ts
     FROM dbo.stg_transactions
     WHERE 
         transaction_id IS NOT NULL
         AND transaction_datetime IS NOT NULL
         AND (state IS NULL OR state IN ('AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MG','MS','MT','PA','PB','PE','PI','PR','RJ','RN','RO','RR','RS','SC','SE','SP','TO'))
         AND (ip_address IS NULL OR ip_address LIKE '[0-9]%' AND LEN(ip_address) > 7 AND LEN(ip_address) <= 15)
-        AND error_count = 0
+        AND error_count = 0  -- Só dados sem erros
 ) AS source (
     transaction_id, customer_id, transaction_datetime, amount, merchant,
     transaction_type, channel, device_id, ip_address, city, state,
-    status, has_chargeback, is_international, source_line, error_count, ingestion_ts
+    status, has_chargeback, is_international, source_line, error_count, errors, error_type, ingestion_ts
 )
 ON target.transaction_id = source.transaction_id
-WHEN MATCHED THEN
-    UPDATE SET
-        target.customer_id = source.customer_id,
-        target.transaction_datetime = source.transaction_datetime,
-        target.amount = source.amount,
-        target.merchant = source.merchant,
-        target.transaction_type = source.transaction_type,
-        target.channel = source.channel,
-        target.device_id = source.device_id,
-        target.ip_address = source.ip_address,
-        target.city = source.city,
-        target.state = source.state,
-        target.status = source.status,
-        target.has_chargeback = source.has_chargeback,
-        target.is_international = source.is_international,
-        target.source_line = source.source_line,
-        target.error_count = source.error_count,
-        target.ingestion_ts = source.ingestion_ts
-WHEN NOT MATCHED THEN
+WHEN NOT MATCHED THEN  -- Só insere se NÃO existir na tabela final
     INSERT (
         transaction_id, customer_id, transaction_datetime, amount, merchant,
         transaction_type, channel, device_id, ip_address, city, state,
-        status, has_chargeback, is_international, source_line, error_count, load_batch_date, ingestion_ts
+        status, has_chargeback, is_international, source_line, error_count, 
+        load_batch_date, ingestion_ts
     )
     VALUES (
         source.transaction_id, source.customer_id, source.transaction_datetime, source.amount, source.merchant,
@@ -86,3 +68,4 @@ WHEN NOT MATCHED THEN
         source.status, source.has_chargeback, source.is_international, source.source_line, source.error_count,
         CAST(SYSDATETIME() AS DATE), source.ingestion_ts
     );
+-- REMOVIDO: WHEN MATCHED THEN UPDATE SET ... (não sobrescreve!)

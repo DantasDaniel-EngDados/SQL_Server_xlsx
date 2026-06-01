@@ -19,6 +19,7 @@ BEGIN
         source_line INT NULL,
         error_count INT NULL,
         errors VARCHAR(1000) NULL,
+        error_type VARCHAR(100) NULL,  -- 🔴 NOVO: tipo do erro
         ingestion_ts DATETIME2 DEFAULT SYSDATETIME()
     );
 END;
@@ -44,6 +45,7 @@ BEGIN
         source_line INT NULL,
         error_count INT NULL,
         errors VARCHAR(1000) NULL,
+        error_type VARCHAR(100) NULL,  -- NOVO: tipo do erro (ex: 'duplicate_transaction_id_na_final')
         ingestion_ts DATETIME2 DEFAULT SYSDATETIME()
     );
 END;
