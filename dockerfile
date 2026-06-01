@@ -11,7 +11,6 @@ RUN mkdir -p /mnt/EXCEL && \
     apt-get install -y redis-tools && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
     
-COPY ./SQL/00_create_table.sql /opt/sql
 COPY ./SQL/01_excel_to_staging_dag.sql /opt/sql
 COPY ./SQL/02_staging_to_final_dag.sql /opt/sql
 COPY ./SQL/03_staging_to_final_log.sql /opt/sql
