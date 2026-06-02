@@ -46,7 +46,7 @@ default_args = {
 }
 
 with DAG(
-    dag_id="03_stagging_to_final_dag",
+    dag_id="01_stagging_to_final_dag",
     default_args=default_args,
     schedule="@daily",
     tags=["mssql", "transformation", "final", "merge"],

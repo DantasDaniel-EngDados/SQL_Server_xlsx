@@ -216,22 +216,25 @@ def processar_arquivos():
 
     print(f"Tabelas verificadas/criadas. Arquivos pendentes: {len(arquivos)}")
 
-    # Carregar transaction_ids já existentes na staging (entre arquivos)
+    # IDs que já existem no banco (staging + final) ANTES desse batch
     cur.execute("SELECT DISTINCT transaction_id FROM dbo.stg_transactions WHERE transaction_id IS NOT NULL")
-    transaction_ids_staging = set(row[0] for row in cur.fetchall())
-    
-    # Carregar transaction_ids já existentes na tabela final (APENAS se existir)
+    transaction_ids_staging_banco = set(row[0] for row in cur.fetchall())
+
     transaction_ids_final = set()
-    cur.execute("""
-        SELECT OBJECT_ID('dbo.transactions', 'U')
-    """)
+    cur.execute("SELECT OBJECT_ID('dbo.transactions', 'U')")
     result = cur.fetchone()
-    if result[0] is not None:  # Tabela existe
+    if result[0] is not None:
         cur.execute("SELECT DISTINCT transaction_id FROM dbo.transactions WHERE transaction_id IS NOT NULL")
         transaction_ids_final = set(row[0] for row in cur.fetchall())
         print(f"Tabela final existe. Transaction IDs na final: {len(transaction_ids_final)}")
     else:
         print("Tabela final 'dbo.transactions' ainda não existe. Pulando check de duplicidade na final.")
+
+    # IDs vistos NESTE batch (acumulador entre arquivos)
+    transaction_ids_batch = set(transaction_ids_staging_banco)
+
+    all_clean_rows = []
+    all_quarantine_rows = []
 
     for arquivo in arquivos:
         print(f"Iniciando processamento do arquivo: {arquivo.name}")
@@ -242,91 +245,103 @@ def processar_arquivos():
         clean_rows = []
         quarantine_rows = []
 
-        # NOVO: Rastrear duplicatas dentro do mesmo arquivo
-        transaction_ids_vistos_no_arquivo = set()
-        duplicatas_no_arquivo = set()
+        # Duplicidade dentro do mesmo arquivo
+        transaction_ids_vistos_no_arquivo = {}
 
         for idx, record in enumerate(records, start=2):
             values = [record.get(col) for col in EXPECTED_COLUMNS]
-            original = {c: record.get(c) for c in record.keys()}
             fixed = standardize_record(values, idx)
             errors = validate_record(fixed)
-            
+
             tid = fixed["transaction_id"]
-            
-            # VERIFICAR DUPLICIDADE 1: Dentro do mesmo arquivo Excel
+
+            # DUPLICIDADE 1: dentro do mesmo arquivo
             if tid:
                 if tid in transaction_ids_vistos_no_arquivo:
                     errors.append("duplicate_transaction_id_dentro_arquivo")
                 else:
-                    transaction_ids_vistos_no_arquivo.add(tid)
-            
-            # VERIFICAR DUPLICIDADE 2: Já existe na staging (entre arquivos)
-            if tid and tid in transaction_ids_staging:
+                    transaction_ids_vistos_no_arquivo[tid] = fixed.copy()
+
+            # DUPLICIDADE 2: já existe no banco (staging) ANTES do batch
+            if tid and tid in transaction_ids_staging_banco:
                 errors.append("duplicate_transaction_id_na_staging")
-            
-            # VERIFICAR DUPLICIDADE 3: Já existe na tabela final
+
+            # DUPLICIDADE 2B: já foi visto neste batch (entre arquivos)
+            if tid and tid in transaction_ids_batch and tid not in transaction_ids_staging_banco:
+                errors.append("duplicate_transaction_id_na_staging")
+
+            # DUPLICIDADE 3: já existe na tabela final
             if tid and tid in transaction_ids_final:
                 errors.append("duplicate_transaction_id_na_final")
 
             fixed["error_count"] = len(errors)
             fixed["errors"] = "|".join(errors) if errors else None
-            fixed["error_type"] = errors[0] if errors else None  # Primeiro erro para categorização
-            
+            fixed["error_type"] = errors[0] if errors else None
+
             if errors:
                 quarantine_rows.append(fixed.copy())
             else:
                 clean_rows.append(fixed.copy())
+                # Registrar tid como visto neste batch
+                if tid:
+                    transaction_ids_batch.add(tid)
 
-        # Só truncate se houver dados para evitar erro na primeira execução
-        if clean_rows or quarantine_rows:
-            cur.execute(f"IF OBJECT_ID('{STAGING_TABLE}', 'U') IS NOT NULL DELETE FROM {STAGING_TABLE}")
+        all_clean_rows.extend(clean_rows)
+        all_quarantine_rows.extend(quarantine_rows)
 
-        if clean_rows:
-            clean_tuples = [
-                (
-                    r["transaction_id"], r["customer_id"], r["transaction_datetime"],
-                    r["amount"], r["merchant"], r["transaction_type"], r["channel"],
-                    r["device_id"], r["ip_address"], r["city"], r["state"],
-                    r["status"], r["has_chargeback"], r["is_international"],
-                    r["source_line"], r["error_count"], r["errors"], r["error_type"]
-                )
-                for r in clean_rows
-            ]
-            
-            cur.executemany(
-                f"""INSERT INTO {STAGING_TABLE} (
-                    transaction_id, customer_id, transaction_datetime, amount, merchant,
-                    transaction_type, channel, device_id, ip_address, city, state,
-                    status, has_chargeback, is_international, source_line, error_count, errors, error_type
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                clean_tuples
+        print(f"Arquivo {arquivo.name} analisado | Clean: {len(clean_rows)} | Quarantine: {len(quarantine_rows)}")
+
+    # Truncate APENAS UMA VEZ no final
+    if all_clean_rows or all_quarantine_rows:
+        cur.execute(f"IF OBJECT_ID('{STAGING_TABLE}', 'U') IS NOT NULL DELETE FROM {STAGING_TABLE}")
+
+    if all_clean_rows:
+        clean_tuples = [
+            (
+                r["transaction_id"], r["customer_id"], r["transaction_datetime"],
+                r["amount"], r["merchant"], r["transaction_type"], r["channel"],
+                r["device_id"], r["ip_address"], r["city"], r["state"],
+                r["status"], r["has_chargeback"], r["is_international"],
+                r["source_line"], r["error_count"], r["errors"], r["error_type"]
             )
+            for r in all_clean_rows
+        ]
 
-        if quarantine_rows:
-            quarantine_tuples = [
-                (
-                    r["transaction_id"], r["customer_id"], r["transaction_datetime"],
-                    r["amount"], r["merchant"], r["transaction_type"], r["channel"],
-                    r["device_id"], r["ip_address"], r["city"], r["state"],
-                    r["status"], r["has_chargeback"], r["is_international"],
-                    r["source_line"], r["error_count"], r["errors"], r["error_type"]
-                )
-                for r in quarantine_rows
-            ]
-            
-            cur.executemany(
-                f"""INSERT INTO {QUARANTINE_TABLE} (
-                    transaction_id, customer_id, transaction_datetime, amount, merchant,
-                    transaction_type, channel, device_id, ip_address, city, state,
-                    status, has_chargeback, is_international, source_line, error_count, errors, error_type
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                quarantine_tuples
+        cur.executemany(
+            f"""INSERT INTO {STAGING_TABLE} (
+                transaction_id, customer_id, transaction_datetime, amount, merchant,
+                transaction_type, channel, device_id, ip_address, city, state,
+                status, has_chargeback, is_international, source_line, error_count, errors, error_type
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            clean_tuples
+        )
+
+    if all_quarantine_rows:
+        quarantine_tuples = [
+            (
+                r["transaction_id"], r["customer_id"], r["transaction_datetime"],
+                r["amount"], r["merchant"], r["transaction_type"], r["channel"],
+                r["device_id"], r["ip_address"], r["city"], r["state"],
+                r["status"], r["has_chargeback"], r["is_international"],
+                r["source_line"], r["error_count"], r["errors"], r["error_type"]
             )
+            for r in all_quarantine_rows
+        ]
 
-        conn.commit()
+        cur.executemany(
+            f"""INSERT INTO {QUARANTINE_TABLE} (
+                transaction_id, customer_id, transaction_datetime, amount, merchant,
+                transaction_type, channel, device_id, ip_address, city, state,
+                status, has_chargeback, is_international, source_line, error_count, errors, error_type
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            quarantine_tuples
+        )
+
+    conn.commit()
+
+    for arquivo in arquivos:
         marcar_arquivo_processado(arquivo.name)
-        print(f"Arquivo processado: {arquivo.name} | Clean: {len(clean_rows)} | Quarantine: {len(quarantine_rows)}")
+        print(f"Arquivo processado: {arquivo.name}")
 
     cur.close()
     conn.close()
@@ -341,7 +356,7 @@ default_args = {
 
 
 with DAG(
-    dag_id="02_excel_to_staging_dag",
+    dag_id="00_excel_to_staging_dag",
     default_args=default_args,
     schedule=None,
     tags=["excel", "mssql", "raw", "controlled"],
